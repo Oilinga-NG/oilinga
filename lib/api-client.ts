@@ -16,15 +16,23 @@ export function isSessionExpired(error: unknown): error is SessionExpiredError {
 
 /** Raised when the API cannot be reached at all, as opposed to returning an error response. */
 export class OfflineError extends ApiError {
-    constructor() { super("You appear to be offline. Check your connection and try again.", 0); this.name = "OfflineError"; }
+    constructor(message = "Could not reach Oilinga. Check your connection and try again.") {
+        super(message, 0);
+        this.name = "OfflineError";
+    }
 }
 
 export function isOfflineError(error: unknown): error is OfflineError {
     return error instanceof OfflineError;
 }
 
+function browserOffline() {
+    return typeof navigator !== "undefined" && navigator.onLine === false;
+}
+
 function isNetworkFailure(error: unknown) {
-    return error instanceof TypeError || (typeof navigator !== "undefined" && navigator.onLine === false);
+    // fetch() throws TypeError on network/CORS failures. navigator.onLine is only a hint.
+    return error instanceof TypeError;
 }
 
 const apiBase = (process.env.NEXT_PUBLIC_API_BASE_URL || "http://localhost:4000/api/v1").replace(/\/$/, "");
@@ -40,7 +48,8 @@ const REFRESH_SKIP_PATHS = new Set([
     "auth/email/verification/confirm",
 ]);
 type ApiState = { pending: number; error: string | null; offline: boolean };
-const OFFLINE_MESSAGE = "You appear to be offline. Check your connection and try again.";
+const OFFLINE_MESSAGE = "You appear to be offline. Reconnecting when your network is back…";
+const UNREACHABLE_MESSAGE = "Could not reach Oilinga. Check your connection and try again.";
 let apiState: ApiState = { pending: 0, error: null, offline: false };
 const serverApiState: ApiState = { pending: 0, error: null, offline: false };
 const listeners = new Set<() => void>();
@@ -58,36 +67,47 @@ export function getApiState(): ApiState { return apiState; }
 export function getServerApiState(): ApiState { return serverApiState; }
 export function clearApiError() { apiState = { ...apiState, error: null, offline: false }; notify(); }
 
-function markOffline() {
-    apiState = { ...apiState, offline: true, error: OFFLINE_MESSAGE };
+function markOffline(message = browserOffline() ? OFFLINE_MESSAGE : UNREACHABLE_MESSAGE) {
+    apiState = { ...apiState, offline: true, error: message };
     notify();
 }
 
 function clearOfflineState() {
-    if (!apiState.offline && apiState.error !== OFFLINE_MESSAGE) return;
+    if (!apiState.offline && apiState.error !== OFFLINE_MESSAGE && apiState.error !== UNREACHABLE_MESSAGE) return;
     apiState = { ...apiState, offline: false, error: null };
     notify();
 }
 
-/** Only idempotent reads are replayed; writes stay in the caller's hands to avoid duplicates. */
+/** Only idempotent reads are remembered so the UI can recover cleanly after reconnect. */
 function rememberOfflineRead(path: string, init: RequestInit) {
     const method = (init.method ?? "GET").toUpperCase();
     if (method !== "GET" && method !== "HEAD") return;
     offlineReads.set(`${method} ${path}`, { path, init });
 }
 
-export async function retryOfflineRequests(): Promise<void> {
-    if (typeof navigator !== "undefined" && navigator.onLine === false) return;
-    const queued = [...offlineReads.values()];
+export async function retryOfflineRequests(options?: { reload?: boolean }): Promise<void> {
+    if (browserOffline()) {
+        markOffline();
+        return;
+    }
+    const hadQueuedReads = offlineReads.size > 0;
     offlineReads.clear();
-    if (!queued.length) { clearOfflineState(); return; }
-    await Promise.allSettled(queued.map(({ path, init }) => apiFetch(path, init)));
-    if (!offlineReads.size) clearOfflineState();
+    clearOfflineState();
+    const shouldReload = options?.reload ?? hadQueuedReads;
+    if (shouldReload && typeof window !== "undefined" && typeof window.location?.reload === "function") {
+        window.location.reload();
+    }
+}
+
+function handleOnline() {
+    if (!apiState.offline) return;
+    // Auto-reconnect: only reload when failed reads need rehydration; otherwise just clear the banner.
+    void retryOfflineRequests({ reload: offlineReads.size > 0 });
 }
 
 if (typeof window !== "undefined") {
-    window.addEventListener("offline", markOffline);
-    window.addEventListener("online", () => { void retryOfflineRequests(); });
+    window.addEventListener("offline", () => markOffline());
+    window.addEventListener("online", handleOnline);
 }
 
 export function subscribeSessionExpiry(listener: () => void) {
@@ -192,6 +212,7 @@ async function requestOnce<T>(path: string, init: RequestInit, token: string | n
                 : `Request failed (${response.status}).`;
         throw new ApiError(message, response.status);
     }
+    if (apiState.offline) clearOfflineState();
     return (payload?.data !== undefined ? payload.data : payload) as T;
 }
 

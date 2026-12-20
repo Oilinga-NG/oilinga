@@ -120,28 +120,47 @@ describe("apiFetch token refresh", () => {
 });
 
 describe("apiFetch offline handling", () => {
-    it("reports a friendly offline message and replays a failed read on retry", async () => {
-        fetchMock
-            .mockRejectedValueOnce(new TypeError("Failed to fetch"))
-            .mockResolvedValueOnce(jsonResponse(200, { success: true, data: { ok: true } }));
+    it("reports a friendly connection message and reloads after a failed read on retry", async () => {
+        const reload = vi.fn();
+        const online = vi.spyOn(window.navigator, "onLine", "get").mockReturnValue(true);
+        Object.defineProperty(window, "location", { configurable: true, value: { ...window.location, reload } });
+        fetchMock.mockRejectedValueOnce(new TypeError("Failed to fetch"));
 
         await expect(apiFetch("/products")).rejects.toMatchObject({ name: "OfflineError", status: 0 });
-        expect(getApiState()).toMatchObject({ offline: true, error: "You appear to be offline. Check your connection and try again." });
+        expect(getApiState()).toMatchObject({ offline: true, error: "Could not reach Oilinga. Check your connection and try again." });
 
         await retryOfflineRequests();
 
-        expect(fetchMock).toHaveBeenCalledTimes(2);
+        expect(reload).toHaveBeenCalledTimes(1);
         expect(getApiState()).toMatchObject({ offline: false, error: null });
+        online.mockRestore();
     });
 
-    it("never automatically replays writes", async () => {
+    it("does not replay writes, but manual retry reloads recovery", async () => {
+        const reload = vi.fn();
+        Object.defineProperty(window, "location", { configurable: true, value: { ...window.location, reload } });
         fetchMock.mockRejectedValueOnce(new TypeError("Failed to fetch"));
 
         await expect(apiFetch("/products", { method: "POST", body: JSON.stringify({ name: "Oil" }) }))
             .rejects.toMatchObject({ name: "OfflineError" });
-        await retryOfflineRequests();
+        await retryOfflineRequests({ reload: true });
 
         expect(fetchMock).toHaveBeenCalledTimes(1);
+        expect(reload).toHaveBeenCalledTimes(1);
+    });
+
+    it("auto-reconnect clears a write-only offline banner without reloading", async () => {
+        const reload = vi.fn();
+        Object.defineProperty(window, "location", { configurable: true, value: { ...window.location, reload } });
+        fetchMock.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+
+        await expect(apiFetch("/products", { method: "POST", body: JSON.stringify({ name: "Oil" }) }))
+            .rejects.toMatchObject({ name: "OfflineError" });
+
+        window.dispatchEvent(new Event("online"));
+
+        expect(getApiState().offline).toBe(false);
+        expect(reload).not.toHaveBeenCalled();
     });
 
     it("keeps the session when the refresh request fails because of the network", async () => {
