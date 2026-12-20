@@ -2,7 +2,7 @@
 
 Marketplace and account persistence lives in PostgreSQL through the Express/Prisma service in `../../oilinga_BE`. The Next.js app is a client of that API; there is no Next API database proxy or JSON file database.
 
-Set `NEXT_PUBLIC_API_BASE_URL` in the frontend environment to the backend API base. Local development uses `http://localhost:4000/api/v1`. The browser keeps the short-lived JWT access token in local storage and sends it as a bearer token. Configure `FRONTEND_ORIGIN`, `JWT_ACCESS_SECRET`, `DATABASE_URL`, and Paystack secrets in the backend environment; never expose server secrets through `NEXT_PUBLIC_` variables.
+Set `NEXT_PUBLIC_API_BASE_URL` in the fronten environment to the backend API base. Local development uses `http://localhost:4000/api/v1`. The browser keeps the short-lived JWT access token in local storage and sends it as a bearer token. Configure `FRONTEND_ORIGIN`, `JWT_ACCESS_SECRET`, `DATABASE_URL`, and Paystack secrets in the backend environment; never expose server secrets through `NEXT_PUBLIC_` variables.
 
 `lib/api-client.ts` handles request headers, response envelopes and shared request state. `lib/backend-client.ts` maps backend records into the view models used by account, seller and admin screens. `lib/backend-mappers.ts` handles the Prisma-to-UI product, shop, order and review shapes.
 

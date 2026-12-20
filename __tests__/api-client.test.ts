@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { apiFetch, clearApiError, getApiState, subscribeSessionExpiry } from "@/lib/api-client";
+import { apiFetch, clearApiError, getApiState, retryOfflineRequests, subscribeSessionExpiry } from "@/lib/api-client";
 
 type FetchMock = ReturnType<typeof vi.fn<(input: RequestInfo | URL, init?: RequestInit) => Promise<Response>>>;
 
@@ -116,5 +116,49 @@ describe("apiFetch token refresh", () => {
 
         expect(fetchMock).toHaveBeenCalledTimes(1);
         expect(getApiState().error).toBeNull();
+    });
+});
+
+describe("apiFetch offline handling", () => {
+    it("reports a friendly offline message and replays a failed read on retry", async () => {
+        fetchMock
+            .mockRejectedValueOnce(new TypeError("Failed to fetch"))
+            .mockResolvedValueOnce(jsonResponse(200, { success: true, data: { ok: true } }));
+
+        await expect(apiFetch("/products")).rejects.toMatchObject({ name: "OfflineError", status: 0 });
+        expect(getApiState()).toMatchObject({ offline: true, error: "You appear to be offline. Check your connection and try again." });
+
+        await retryOfflineRequests();
+
+        expect(fetchMock).toHaveBeenCalledTimes(2);
+        expect(getApiState()).toMatchObject({ offline: false, error: null });
+    });
+
+    it("never automatically replays writes", async () => {
+        fetchMock.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+
+        await expect(apiFetch("/products", { method: "POST", body: JSON.stringify({ name: "Oil" }) }))
+            .rejects.toMatchObject({ name: "OfflineError" });
+        await retryOfflineRequests();
+
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it("keeps the session when the refresh request fails because of the network", async () => {
+        window.localStorage.setItem("oilinga_access_token", "expired-access");
+        const onExpired = vi.fn();
+        unsubscribers.push(subscribeSessionExpiry(onExpired));
+        const assign = vi.fn();
+        vi.stubGlobal("location", { pathname: "/account", search: "", hash: "", assign });
+        fetchMock
+            .mockResolvedValueOnce(jsonResponse(401, { success: false, message: "Invalid or expired access token" }))
+            .mockRejectedValueOnce(new TypeError("Failed to fetch"));
+
+        await expect(apiFetch("/admin/dashboard")).rejects.toMatchObject({ name: "OfflineError" });
+
+        expect(window.localStorage.getItem("oilinga_access_token")).toBe("expired-access");
+        expect(onExpired).not.toHaveBeenCalled();
+        expect(assign).not.toHaveBeenCalled();
+        expect(getApiState().offline).toBe(true);
     });
 });

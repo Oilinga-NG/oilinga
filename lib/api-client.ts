@@ -14,6 +14,19 @@ export function isSessionExpired(error: unknown): error is SessionExpiredError {
     return error instanceof SessionExpiredError;
 }
 
+/** Raised when the API cannot be reached at all, as opposed to returning an error response. */
+export class OfflineError extends ApiError {
+    constructor() { super("You appear to be offline. Check your connection and try again.", 0); this.name = "OfflineError"; }
+}
+
+export function isOfflineError(error: unknown): error is OfflineError {
+    return error instanceof OfflineError;
+}
+
+function isNetworkFailure(error: unknown) {
+    return error instanceof TypeError || (typeof navigator !== "undefined" && navigator.onLine === false);
+}
+
 const apiBase = (process.env.NEXT_PUBLIC_API_BASE_URL || "http://localhost:4000/api/v1").replace(/\/$/, "");
 const TOKEN_KEY = "oilinga_access_token";
 const REFRESH_PATH = "auth/refresh";
@@ -26,10 +39,13 @@ const REFRESH_SKIP_PATHS = new Set([
     "auth/password/reset",
     "auth/email/verification/confirm",
 ]);
-let apiState = { pending: 0, error: null as string | null };
-const serverApiState = { pending: 0, error: null as string | null };
+type ApiState = { pending: number; error: string | null; offline: boolean };
+const OFFLINE_MESSAGE = "You appear to be offline. Check your connection and try again.";
+let apiState: ApiState = { pending: 0, error: null, offline: false };
+const serverApiState: ApiState = { pending: 0, error: null, offline: false };
 const listeners = new Set<() => void>();
 const sessionExpiryListeners = new Set<() => void>();
+const offlineReads = new Map<string, { path: string; init: RequestInit }>();
 let refreshInFlight: Promise<boolean> | null = null;
 
 function notify() { listeners.forEach(listener => listener()); }
@@ -38,9 +54,41 @@ export function subscribeApiState(listener: () => void) {
     listeners.add(listener);
     return () => { listeners.delete(listener); };
 }
-export function getApiState() { return apiState; }
-export function getServerApiState() { return serverApiState; }
-export function clearApiError() { apiState = { ...apiState, error: null }; notify(); }
+export function getApiState(): ApiState { return apiState; }
+export function getServerApiState(): ApiState { return serverApiState; }
+export function clearApiError() { apiState = { ...apiState, error: null, offline: false }; notify(); }
+
+function markOffline() {
+    apiState = { ...apiState, offline: true, error: OFFLINE_MESSAGE };
+    notify();
+}
+
+function clearOfflineState() {
+    if (!apiState.offline && apiState.error !== OFFLINE_MESSAGE) return;
+    apiState = { ...apiState, offline: false, error: null };
+    notify();
+}
+
+/** Only idempotent reads are replayed; writes stay in the caller's hands to avoid duplicates. */
+function rememberOfflineRead(path: string, init: RequestInit) {
+    const method = (init.method ?? "GET").toUpperCase();
+    if (method !== "GET" && method !== "HEAD") return;
+    offlineReads.set(`${method} ${path}`, { path, init });
+}
+
+export async function retryOfflineRequests(): Promise<void> {
+    if (typeof navigator !== "undefined" && navigator.onLine === false) return;
+    const queued = [...offlineReads.values()];
+    offlineReads.clear();
+    if (!queued.length) { clearOfflineState(); return; }
+    await Promise.allSettled(queued.map(({ path, init }) => apiFetch(path, init)));
+    if (!offlineReads.size) clearOfflineState();
+}
+
+if (typeof window !== "undefined") {
+    window.addEventListener("offline", markOffline);
+    window.addEventListener("online", () => { void retryOfflineRequests(); });
+}
 
 export function subscribeSessionExpiry(listener: () => void) {
     sessionExpiryListeners.add(listener);
@@ -104,7 +152,9 @@ function refreshAccessToken(): Promise<boolean> {
             if (typeof token !== "string" || !token) return false;
             setAccessToken(token);
             return true;
-        } catch {
+        } catch (error) {
+            // Losing the network during refresh must not look like an expired session.
+            if (isNetworkFailure(error)) throw new OfflineError();
             return false;
         }
     })().finally(() => { refreshInFlight = null; });
@@ -122,11 +172,17 @@ async function requestOnce<T>(path: string, init: RequestInit, token: string | n
     if (init.body && !headers.has("Content-Type")) headers.set("Content-Type", "application/json");
     if (token && (replaceAuthorization || !headers.has("Authorization"))) headers.set("Authorization", `Bearer ${token}`);
 
-    const response = await fetch(`${apiBase}/${path.replace(/^\/+/, "")}`, {
-        ...init,
-        credentials: "include",
-        headers,
-    });
+    let response: Response;
+    try {
+        response = await fetch(`${apiBase}/${path.replace(/^\/+/, "")}`, {
+            ...init,
+            credentials: "include",
+            headers,
+        });
+    } catch (error) {
+        if (isNetworkFailure(error)) throw new OfflineError();
+        throw error;
+    }
     const payload = await readPayload(response);
     if (!response.ok) {
         const message = payload && typeof payload.message === "string"
@@ -144,6 +200,7 @@ export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise
     notify();
     const token = getAccessToken();
     try {
+        if (typeof navigator !== "undefined" && navigator.onLine === false) throw new OfflineError();
         try {
             return await requestOnce<T>(path, init, token, false);
         } catch (error) {
@@ -159,7 +216,10 @@ export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise
         }
     } catch (error) {
         const silentUnauthorized = error instanceof ApiError && error.status === 401 && normalizedPath(path) === "auth/me";
-        if (!isSessionExpired(error) && !silentUnauthorized) {
+        if (isOfflineError(error)) {
+            rememberOfflineRead(path, init);
+            markOffline();
+        } else if (!isSessionExpired(error) && !silentUnauthorized) {
             apiState = { ...apiState, error: error instanceof Error ? error.message : "Could not reach the Oilinga API." };
         }
         throw error;
