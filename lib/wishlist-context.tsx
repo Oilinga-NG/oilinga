@@ -13,7 +13,7 @@ import {
 import type { Product } from "./data";
 import type { WishlistItem } from "./types";
 import { mapProduct } from "@/lib/backend-mappers";
-import { apiFetch } from "@/lib/api-client";
+import { apiFetch, reportReadError } from "@/lib/api-client";
 import { useAuth } from "@/components/auth/AuthProvider";
 
 const WISHLIST_KEY = "oilinga.wishlist";
@@ -144,7 +144,7 @@ export function WishlistProvider({ children }: { children: ReactNode }) {
                     if (!cancelled) commit(refreshed);
                 }
             } catch (error) {
-                console.error("Wishlist data could not be loaded", error);
+                reportReadError("Wishlist data could not be loaded", error);
                 const guestItems = await rehydrateWishlistSnapshot("guest");
                 if (!cancelled) commit(guestItems);
             } finally {

@@ -1,8 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { mutateBackendData, readBackendData } from "@/lib/backend-client";
 
-const { apiFetch } = vi.hoisted(() => ({ apiFetch: vi.fn() }));
-vi.mock("@/lib/api-client", () => ({ apiFetch }));
+const { apiFetch, resolveApiAssetUrl } = vi.hoisted(() => ({
+    apiFetch: vi.fn(),
+    resolveApiAssetUrl: vi.fn((url: string | null | undefined) => url ?? null),
+}));
+vi.mock("@/lib/api-client", () => ({ apiFetch, resolveApiAssetUrl, reportReadError: vi.fn() }));
 
 beforeEach(() => {
     apiFetch.mockReset();
@@ -134,6 +137,7 @@ describe("readBackendData marketplace categories", () => {
         { id: "db-palm", name: "Database Palm Oil", caption: "Stored in Postgres", glyph: "🫙" },
         { id: "db-shea", name: "Database Shea Oil", caption: "Stored in Postgres", glyph: "🌿" },
     ];
+    const mappedCategories = dbCategories.map(category => ({ ...category, imageUrl: null }));
 
     function mockMarketplace(categories: unknown[], products: unknown[] = []) {
         apiFetch.mockImplementation(async (url: string) => {
@@ -159,7 +163,7 @@ describe("readBackendData marketplace categories", () => {
             shops: { categories: string[] }[];
         }>("marketplace");
 
-        expect(result.categories).toEqual(dbCategories);
+        expect(result.categories).toEqual(mappedCategories);
         expect(result.shops[0].categories).toEqual(["db-palm"]);
     });
 

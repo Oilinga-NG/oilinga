@@ -10,6 +10,7 @@ import { Button } from "@/components/ui/Button";
 import { AccountSidebarNav } from "@/components/auth/AccountSidebarNav";
 import { useAuth } from "@/components/auth/AuthProvider";
 import { readReviews, readReviewsForMyShop } from "@/lib/reviews";
+import { reportReadError } from "@/lib/backend-client";
 import { useMarketplaceData } from "@/components/providers/MarketplaceDataProvider";
 import type { Review } from "@/lib/types";
 import { useRatingStats } from "@/components/providers/RatingStatsProvider";
@@ -48,7 +49,7 @@ function AccountReviewsInner() {
         setReviewsError(null);
         const loadReviews = user.role === "seller" ? readReviewsForMyShop : readReviews;
         void loadReviews().then(setReviews).catch(error => {
-            console.error("Reviews could not be loaded", error);
+            reportReadError("Reviews could not be loaded", error);
             setReviewsError(error instanceof Error ? error.message : "Reviews could not be loaded.");
         });
     }, [user?.id, user?.role]);
@@ -80,10 +81,10 @@ function AccountReviewsInner() {
             setReviews(await loadReviews());
             setReviewsError(null);
         } catch (error) {
-            console.error("Reviews could not be refreshed", error);
+            reportReadError("Reviews could not be refreshed", error);
             setReviewsError(error instanceof Error ? error.message : "Reviews could not be refreshed.");
         }
-        void refreshRatingStats().catch(error => console.error("Rating totals could not be refreshed", error));
+        void refreshRatingStats().catch(error => reportReadError("Rating totals could not be refreshed", error));
         setShowForm(false);
         setSelectedSlug("");
     }

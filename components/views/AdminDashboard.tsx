@@ -5,18 +5,19 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Logo } from "@/components/brand/Logo";
 import { Icon, type IconName } from "@/components/ui/Icon";
-import type { CustomerOrder, OrderStatusKey, PaymentRecord, PaymentRefundRecord, ReconciliationReport } from "@/lib/types";
+import type { CustomerOrder, OrderStatusKey, PaymentGateway, PaymentGatewaysInfo, PaymentRecord, PaymentRefundRecord, ReconciliationReport } from "@/lib/types";
 import { ORDER_TRANSITIONS } from "@/lib/types";
 import { cn } from "@/lib/cn";
 import { mapOrder } from "@/lib/backend-mappers";
-import { readBackendData, mutateBackendData } from "@/lib/backend-client";
+import { readBackendData, mutateBackendData, uploadImage } from "@/lib/backend-client";
 import type { DatabaseShop } from "@/lib/marketplace-contracts";
 import { useAuth } from "@/components/auth/AuthProvider";
-import { apiFetch } from "@/lib/api-client";
+import { apiFetch, reportReadError } from "@/lib/api-client";
 import { LoadingState } from "@/components/ui/LoadingState";
 import { useMarketplaceData } from "@/components/providers/MarketplaceDataProvider";
 import type { Category } from "@/lib/data";
 import type { Plan, PlanFeature } from "@/lib/subscription";
+import { useDialog } from "@/components/ui/DialogProvider";
 
 type ModerationStatus = "NONE" | "PENDING" | "APPROVED" | "REJECTED";
 type VerificationStatus = "UNREQUESTED" | "PENDING" | "APPROVED" | "REJECTED";
@@ -96,7 +97,7 @@ type PlatformDashboard = {
     reviews: { total: number; visible: number; pending: number; hidden: number; averageRating: number };
     recentAudit: { id: string; action: string; actorName: string; summary: string; createdAt: string }[];
 };
-type PlatformSettings = { commissionRate: number; reviewModeration: boolean };
+type PlatformSettings = { commissionRate: number; reviewModeration: boolean; paymentGateway?: PaymentGateway };
 type AdminReview = {
     id: string;
     authorName: string;
@@ -276,6 +277,7 @@ const ADMIN_STATUS_LABELS: Record<OrderStatusKey, string> = {
 export function AdminDashboard() {
     const { user, ready: authReady } = useAuth();
     const router = useRouter();
+    const dialog = useDialog();
     const { refresh: refreshMarketplace } = useMarketplaceData();
     const [tab, setTab] = useState<Tab>("overview");
     const [shops, setShops] = useState<AdminShop[]>([]);
@@ -298,9 +300,10 @@ export function AdminDashboard() {
     const [categoryName, setCategoryName] = useState("");
     const [categoryCaption, setCategoryCaption] = useState("");
     const [categoryGlyph, setCategoryGlyph] = useState("");
+    const [categoryImageUrl, setCategoryImageUrl] = useState("");
     const [categoryError, setCategoryError] = useState("");
     const [editingCategoryId, setEditingCategoryId] = useState("");
-    const [categoryDraft, setCategoryDraft] = useState({ name: "", caption: "", glyph: "🫙" });
+    const [categoryDraft, setCategoryDraft] = useState({ name: "", caption: "", glyph: "🫙", imageUrl: "" });
     const [adminError, setAdminError] = useState("");
     const [adminNotice, setAdminNotice] = useState("");
     const [users, setUsers] = useState<AdminUser[]>([]);
@@ -312,6 +315,7 @@ export function AdminDashboard() {
     const [permissions, setPermissions] = useState<AdminPermissions>({ canManageFinance: false, canManageUsers: false, canModerate: false, canViewAudit: false });
     const [dashboard, setDashboard] = useState<PlatformDashboard | null>(null);
     const [settings, setSettings] = useState<PlatformSettings | null>(null);
+    const [gateways, setGateways] = useState<PaymentGatewaysInfo | null>(null);
     const [pendingShops, setPendingShops] = useState<PendingShop[]>([]);
     const [moderationProducts, setModerationProducts] = useState<ModerationProduct[]>([]);
     const [reviews, setReviews] = useState<AdminReview[]>([]);
@@ -365,8 +369,12 @@ export function AdminDashboard() {
     }, []);
 
     const loadSettings = useCallback(async () => {
-        const data = await readBackendData<PlatformSettings>("admin-settings");
+        const [data, gatewayInfo] = await Promise.all([
+            readBackendData<PlatformSettings>("admin-settings"),
+            mutateBackendData<PaymentGatewaysInfo>("get-payment-gateways", {})
+        ]);
         setSettings(data);
+        setGateways(gatewayInfo);
         setCommissionRate(String((data.commissionRate ?? 0) * 100));
     }, []);
 
@@ -435,9 +443,9 @@ export function AdminDashboard() {
         }
         let cancelled = false;
         void loadAdminData()
-            .catch(error => { if (!cancelled) console.error("Admin data could not be loaded", error); })
+            .catch(error => { if (!cancelled) reportReadError("Admin data could not be loaded", error); })
             .finally(() => { if (!cancelled) setReady(true); });
-        void loadDashboard().catch(error => { if (!cancelled) console.error("Platform statistics could not be loaded", error); });
+        void loadDashboard().catch(error => { if (!cancelled) reportReadError("Platform statistics could not be loaded", error); });
         return () => { cancelled = true; };
     }, [authReady, user, router, loadAdminData, loadDashboard]);
 
@@ -599,7 +607,13 @@ export function AdminDashboard() {
 
     async function deletePlan(plan: AdminPlan) {
         if (!permissions.canModerate || planBusy) return;
-        if (!window.confirm(`Delete the ${plan.name} plan? Default and assigned plans are protected.`)) return;
+        const confirmed = await dialog.confirm(`Delete the ${plan.name} plan? Default and assigned plans are protected.`, {
+            title: "Delete plan",
+            confirmLabel: "Delete plan",
+            cancelLabel: "Keep plan",
+            tone: "danger",
+        });
+        if (!confirmed) return;
         setPlanBusy(plan.id);
         try {
             await apiFetch(`/admin/plans/${encodeURIComponent(plan.id)}`, { method: "DELETE" });
@@ -682,7 +696,13 @@ export function AdminDashboard() {
 
     async function deleteSubscription(item: AdminSubscription) {
         if (!permissions.canModerate || subscriptionBusy) return;
-        if (!window.confirm(`Delete the ${item.planName} subscription for ${item.shopName}? The shop and billing history are retained.`)) return;
+        const confirmed = await dialog.confirm(`Delete the ${item.planName} subscription for ${item.shopName}? The shop and billing history are retained.`, {
+            title: "Delete subscription",
+            confirmLabel: "Delete subscription",
+            cancelLabel: "Keep subscription",
+            tone: "danger",
+        });
+        if (!confirmed) return;
         setSubscriptionBusy(item.shopId);
         try {
             await mutateBackendData("admin-delete-subscription", { shopId: item.shopId });
@@ -774,7 +794,13 @@ export function AdminDashboard() {
 
     async function removeReview(review: AdminReview) {
         if (!permissions.canModerate) return;
-        if (!window.confirm(`Delete the review by ${review.authorName}?`)) return;
+        const confirmed = await dialog.confirm(`Delete the review by ${review.authorName}?`, {
+            title: "Delete review",
+            confirmLabel: "Delete review",
+            cancelLabel: "Keep review",
+            tone: "danger",
+        });
+        if (!confirmed) return;
         setPhase9Busy(`review-${review.id}`);
         try {
             await mutateBackendData("admin-delete-review", { id: review.id });
@@ -794,6 +820,19 @@ export function AdminDashboard() {
             setAdminNotice(`New reviews will now be published ${enabled ? "after approval" : "immediately"}.`);
             await Promise.all([loadSettings(), loadDashboard()]);
         } catch (error) { setAdminError(error instanceof Error ? error.message : "Could not update review moderation."); }
+        finally { setPhase9Busy(""); }
+    }
+
+    async function updateGateway(provider: PaymentGateway) {
+        if (!permissions.canManageFinance) return;
+        setPhase9Busy("payment-gateway");
+        try {
+            const info = await mutateBackendData<PaymentGatewaysInfo>("set-payment-gateway", { provider });
+            setGateways(info);
+            setAdminError("");
+            setAdminNotice(`Active payment gateway is now ${info.available.find(item => item.provider === info.active)?.label ?? provider}.`);
+            await Promise.all([loadSettings(), loadDashboard()]);
+        } catch (error) { setAdminError(error instanceof Error ? error.message : "Could not switch the payment gateway."); }
         finally { setPhase9Busy(""); }
     }
 
@@ -829,8 +868,19 @@ export function AdminDashboard() {
 
     function beginCategoryEdit(category: Category) {
         setEditingCategoryId(category.id);
-        setCategoryDraft({ name: category.name, caption: category.caption, glyph: category.glyph });
+        setCategoryDraft({ name: category.name, caption: category.caption, glyph: category.glyph, imageUrl: category.imageUrl ?? "" });
         setCategoryError("");
+    }
+
+    async function handleCategoryImage(file: File | null, onChange: (url: string) => void) {
+        if (!file) return;
+        setCategoryError("");
+        try {
+            const uploaded = await uploadImage(file, "categories");
+            onChange(uploaded.url);
+        } catch (error) {
+            setCategoryError(error instanceof Error ? error.message : "Could not upload image.");
+        }
     }
     async function refreshOrders() {
         try {
@@ -952,7 +1002,14 @@ export function AdminDashboard() {
         try {
             const body: Record<string, unknown> = {};
             if (action === "reject-payout" || action === "fail-payout") {
-                const reason = window.prompt(action === "reject-payout" ? "Reason for rejection" : "Reason for failure", "")?.trim();
+                const isReject = action === "reject-payout";
+                const reason = (await dialog.prompt(isReject ? "Enter the reason for rejecting this payout." : "Enter the reason for marking this payout as failed.", {
+                    title: isReject ? "Reject payout" : "Fail payout",
+                    confirmLabel: isReject ? "Reject payout" : "Mark as failed",
+                    cancelLabel: "Cancel",
+                    placeholder: isReject ? "Reason for rejection" : "Reason for failure",
+                    tone: "danger",
+                }))?.trim();
                 if (!reason) return;
                 body.reason = reason;
             }
@@ -991,13 +1048,19 @@ export function AdminDashboard() {
         event.preventDefault();
         if (!permissions.canModerate) return;
         const name = categoryName.trim();
+        const caption = categoryCaption.trim();
+        const imageUrl = categoryImageUrl.trim();
         const id = name.toLowerCase().normalize("NFKD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
         if (!id || categories.some(category => category.id === id)) { setCategoryError("Enter a unique category name."); return; }
+        if (!caption) { setCategoryError("Enter a category description."); return; }
+        if (!imageUrl) { setCategoryError("Upload a category image."); return; }
         setCategoryError("");
         try {
-            const category = await mutateBackendData<Category>("upsert-category", { category: { id, name, caption: categoryCaption.trim() || name, glyph: categoryGlyph.trim() || "🫙" } });
+            const category = await mutateBackendData<Category>("upsert-category", {
+                category: { id, name, caption, glyph: categoryGlyph.trim() || "🫙", imageUrl }
+            });
             setCategories(current => [...current, category]);
-            setCategoryName(""); setCategoryCaption(""); setCategoryGlyph("");
+            setCategoryName(""); setCategoryCaption(""); setCategoryGlyph(""); setCategoryImageUrl("");
             await refreshMarketplace();
             setAdminNotice("Category added.");
         } catch (error) { setCategoryError(error instanceof Error ? error.message : "Could not add this category."); }
@@ -1006,9 +1069,17 @@ export function AdminDashboard() {
     async function saveCategory(event: FormEvent<HTMLFormElement>) {
         event.preventDefault();
         if (!editingCategoryId || !permissions.canModerate) return;
+        const name = categoryDraft.name.trim();
+        const caption = categoryDraft.caption.trim();
+        const imageUrl = categoryDraft.imageUrl.trim();
+        if (!name) { setCategoryError("Enter a category name."); return; }
+        if (!caption) { setCategoryError("Enter a category description."); return; }
+        if (!imageUrl) { setCategoryError("Upload a category image."); return; }
         setCategoryError("");
         try {
-            const category = await mutateBackendData<Category>("update-category", { category: { id: editingCategoryId, ...categoryDraft } });
+            const category = await mutateBackendData<Category>("update-category", {
+                category: { id: editingCategoryId, ...categoryDraft, name, caption, glyph: categoryDraft.glyph.trim() || "🫙", imageUrl }
+            });
             setCategories(current => current.map(item => item.id === category.id ? category : item));
             setEditingCategoryId("");
             await refreshMarketplace();
@@ -1019,7 +1090,14 @@ export function AdminDashboard() {
     async function deleteCategory(id: string) {
         if (!permissions.canModerate) return;
         const category = categories.find(item => item.id === id);
-        if (!category || !window.confirm(`Delete the ${category.name} category? Products using it will be uncategorised.`)) return;
+        if (!category) return;
+        const confirmed = await dialog.confirm(`Delete the ${category.name} category? Products using it will be uncategorised.`, {
+            title: "Delete category",
+            confirmLabel: "Delete category",
+            cancelLabel: "Keep category",
+            tone: "danger",
+        });
+        if (!confirmed) return;
         try {
             await mutateBackendData("delete-category", { id });
             setCategories(current => current.filter(item => item.id !== id));
@@ -1199,19 +1277,22 @@ export function AdminDashboard() {
                         {!permissions.canModerate && <p className="oi-admin__read-only"><Icon name="lock" size={15} /> Category changes require marketplace moderation access.</p>}
                         <div className="oi-admin__category-list">{categories.map(category => editingCategoryId === category.id
                             ? <form className="oi-admin__category-chip oi-admin__category-chip--editing" key={category.id} onSubmit={saveCategory}>
-                                <label>Name<input required disabled={!permissions.canModerate} value={categoryDraft.name} onChange={event => setCategoryDraft({ ...categoryDraft, name: event.target.value })} /></label>
-                                <label>Description<input disabled={!permissions.canModerate} value={categoryDraft.caption} onChange={event => setCategoryDraft({ ...categoryDraft, caption: event.target.value })} /></label>
-                                <label>Icon<input maxLength={8} disabled={!permissions.canModerate} value={categoryDraft.glyph} onChange={event => setCategoryDraft({ ...categoryDraft, glyph: event.target.value })} /></label>
+                                <label>Name<input required disabled={!permissions.canModerate} value={categoryDraft.name} onChange={event => setCategoryDraft({ ...categoryDraft, name: event.target.value })} placeholder="Category name" /></label>
+                                <label>Description<input required disabled={!permissions.canModerate} value={categoryDraft.caption} onChange={event => setCategoryDraft({ ...categoryDraft, caption: event.target.value })} placeholder="Short category description" /></label>
+                                <label>Image<input type="file" accept="image/*" disabled={!permissions.canModerate} onChange={event => void handleCategoryImage(event.target.files?.[0] ?? null, url => setCategoryDraft(d => ({ ...d, imageUrl: url })))} /></label>
+                                {categoryDraft.imageUrl && <img className="oi-admin__upload-preview" src={categoryDraft.imageUrl} alt="" />}
                                 <div className="oi-admin__category-actions"><button className="oi-btn oi-btn--primary oi-btn--sm" type="submit" disabled={!permissions.canModerate}>Save</button><button className="oi-btn oi-btn--outline oi-btn--sm" type="button" onClick={() => setEditingCategoryId("")}>Cancel</button></div>
                             </form>
                             : <div className="oi-admin__category-chip" key={category.id}>
-                                <span aria-hidden="true">{category.glyph}</span><b>{category.name}</b><small>{category.caption}</small><small>{category.id}</small>
+                                {category.imageUrl ? <img className="oi-admin__upload-preview" src={category.imageUrl} alt="" /> : <span aria-hidden="true">{category.glyph}</span>}
+                                <b>{category.name}</b><small>{category.caption}</small><small>{category.id}</small>
                                 <div className="oi-admin__category-actions"><button className="oi-btn oi-btn--outline oi-btn--sm" type="button" disabled={!permissions.canModerate} onClick={() => beginCategoryEdit(category)}>Edit</button><button className="oi-btn oi-btn--danger oi-btn--sm" type="button" disabled={!permissions.canModerate} onClick={() => void deleteCategory(category.id)}>Delete</button></div>
                             </div>)}</div>
                         <form className="oi-admin__category-form" onSubmit={addCategory}>
                             <label>Category name<input required disabled={!permissions.canModerate} value={categoryName} onChange={event => setCategoryName(event.target.value)} placeholder="e.g. Shea Oil" /></label>
-                            <label>Description<input disabled={!permissions.canModerate} value={categoryCaption} onChange={event => setCategoryCaption(event.target.value)} placeholder="Short category description" /></label>
-                            <label>Icon<input disabled={!permissions.canModerate} value={categoryGlyph} onChange={event => setCategoryGlyph(event.target.value)} maxLength={8} placeholder="🫙" /></label>
+                            <label>Description<input required disabled={!permissions.canModerate} value={categoryCaption} onChange={event => setCategoryCaption(event.target.value)} placeholder="Short category description" /></label>
+                            <label>Image<input type="file" accept="image/*" disabled={!permissions.canModerate} onChange={event => void handleCategoryImage(event.target.files?.[0] ?? null, setCategoryImageUrl)} /></label>
+                            {categoryImageUrl && <img className="oi-admin__upload-preview" src={categoryImageUrl} alt="" />}
                             <button className="oi-btn oi-btn--primary oi-btn--sm" type="submit" disabled={!permissions.canModerate}>Add category</button>
                         </form>
                         {categoryError && <p className="oi-form-error" role="alert">{categoryError}</p>}
@@ -1337,7 +1418,7 @@ export function AdminDashboard() {
                                     <p>Transactions are verified server-side. Gateway amounts and statuses must match the order before fulfilment.</p>
                                 </div>
                                 <button type="button" className="oi-btn oi-btn--outline oi-btn--sm" onClick={() => void reconcilePayments()} disabled={reconcileBusy || !permissions.canManageFinance}>
-                                    <Icon name="shield" size={15} /> {reconcileBusy ? "Reconciling…" : "Reconcile with Paystack"}
+                                    <Icon name="shield" size={15} /> {reconcileBusy ? "Reconciling…" : "Reconcile with gateway"}
                                 </button>
                             </div>
                             {!permissions.canManageFinance && <p className="oi-admin__read-only"><Icon name="lock" size={15} /> Verification and reconciliation require financial authorization. Payment records remain read-only for this account.</p>}
@@ -1351,7 +1432,7 @@ export function AdminDashboard() {
                                         <article><span>Gateway successful</span><strong>{money(reconciliation.totals.gatewaySuccessfulKobo / 100)}</strong></article>
                                     </div>
                                     {reconciliation.mismatches.length === 0 ? (
-                                        <p className="oi-reconciliation__ok"><Icon name="check" size={14} /> Every local payment record agrees with Paystack.</p>
+                                        <p className="oi-reconciliation__ok"><Icon name="check" size={14} /> Every local payment record agrees with the gateway.</p>
                                     ) : (
                                         <div className="oi-admin__table-wrap">
                                             <table className="oi-admin__table">
@@ -1668,6 +1749,24 @@ export function AdminDashboard() {
                             <p>Applied to sale settlements and seller finance reports.</p>
                             <label className="oi-admin__rate">Commission rate (%)<input type="number" min="0" max="100" step="0.1" disabled={!permissions.canManageFinance} value={commissionRate} onChange={event => saveCommission(event.target.value)} /></label>
                             <p className="oi-admin__muted">{permissions.canManageFinance ? "Financial access is enabled for this account." : "Financial access is required to change this value."}</p>
+                        </article>
+                        <article className="oi-admin__setting-card">
+                            <h3>Payment gateway</h3>
+                            <p>Choose which configured gateway handles online card payments for new orders.</p>
+                            <label className="oi-admin__rate">Active gateway
+                                <select
+                                    disabled={!permissions.canManageFinance || !gateways || phase9Busy === "payment-gateway"}
+                                    value={gateways?.active ?? settings?.paymentGateway ?? "PAYSTACK"}
+                                    onChange={event => void updateGateway(event.target.value as PaymentGateway)}
+                                >
+                                    {(gateways?.available ?? [{ provider: "PAYSTACK" as PaymentGateway, label: "Paystack", configured: true }]).map(item => (
+                                        <option key={item.provider} value={item.provider} disabled={!item.configured}>
+                                            {item.label}{item.configured ? "" : " (not configured)"}
+                                        </option>
+                                    ))}
+                                </select>
+                            </label>
+                            <p className="oi-admin__muted">{permissions.canManageFinance ? "Only gateways with server-side credentials can be activated." : "Financial access is required to switch gateways."}</p>
                         </article>
                         <article className="oi-admin__setting-card">
                             <h3>Review moderation</h3>

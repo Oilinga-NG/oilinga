@@ -7,7 +7,7 @@ import { Badge, type BadgeTone } from "@/components/ui/Badge";
 import { ButtonLink } from "@/components/ui/ButtonLink";
 import { Breadcrumbs } from "@/components/ui/Breadcrumbs";
 import { Icon } from "@/components/ui/Icon";
-import { readBackendData } from "@/lib/backend-client";
+import { readBackendData, reportReadError } from "@/lib/backend-client";
 import { useAuth } from "@/components/auth/AuthProvider";
 import { LoadingState } from "@/components/ui/LoadingState";
 import { cn } from "@/lib/cn";
@@ -64,7 +64,7 @@ export function OrdersView() {
         let cancelled = false;
         void readBackendData<{ orders: CustomerOrder[] }>("orders", user?.email ? { email: user.email } : {})
             .then(data => { if (!cancelled) setOrders(data.orders); })
-            .catch(error => console.error("Orders could not be loaded", error))
+            .catch(error => reportReadError("Orders could not be loaded", error))
             .finally(() => { if (!cancelled) setHydrated(true); });
         return () => { cancelled = true; };
     }, [ready, user?.email]);

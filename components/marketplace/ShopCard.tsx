@@ -18,10 +18,12 @@ export function ShopCard({ shop }: { shop: Shop }) {
                 aria-label={`Visit ${shop.name}`}
             >
                 <span
-                    className={cn("oi-shop-card__mark", `oi-shop-card__mark--${shop.accent}`)}
+                    className={cn("oi-shop-card__mark", `oi-shop-card__mark--${shop.accent}`, shop.imageUrl && "oi-shop-card__mark--image")}
                     aria-hidden="true"
                 >
-                    {shop.initials}
+                    {shop.imageUrl
+                        ? <img className="oi-shop-card__image" src={shop.imageUrl} alt="" loading="lazy" onError={(event) => { event.currentTarget.hidden = true; }} />
+                        : shop.initials}
                 </span>
                 <span className="oi-shop-card__title">
                     <strong>{shop.name}</strong>

@@ -9,6 +9,7 @@ import { ReviewForm } from "@/components/ui/ReviewForm";
 import { useAuth } from "@/components/auth/AuthProvider";
 import { LoadingState } from "@/components/ui/LoadingState";
 import { reviewsForProduct } from "@/lib/reviews";
+import { reportReadError } from "@/lib/backend-client";
 import type { Review } from "@/lib/types";
 import { useRatingStats } from "@/components/providers/RatingStatsProvider";
 
@@ -32,7 +33,7 @@ export function ProductReviews({ productSlug, productName }: ProductReviewsProps
             if (cancelled) return;
             setReviews(next);
             setAvgRating(next.length ? next.reduce((sum, review) => sum + review.rating, 0) / next.length : null);
-        }).catch(error => console.error("Product reviews could not be loaded", error)).finally(() => { if (!cancelled) setLoading(false); });
+        }).catch(error => reportReadError("Product reviews could not be loaded", error)).finally(() => { if (!cancelled) setLoading(false); });
         return () => { cancelled = true; };
     }, [productSlug]);
 
@@ -42,8 +43,8 @@ export function ProductReviews({ productSlug, productName }: ProductReviewsProps
             setReviews(next);
             setAvgRating(next.length ? next.reduce((sum, review) => sum + review.rating, 0) / next.length : null);
             setShowForm(false);
-            void refreshRatingStats().catch(error => console.error("Rating totals could not be refreshed", error));
-        } catch (error) { console.error("Product reviews could not be refreshed", error); }
+            void refreshRatingStats().catch(error => reportReadError("Rating totals could not be refreshed", error));
+        } catch (error) { reportReadError("Product reviews could not be refreshed", error); }
     }
 
     return (

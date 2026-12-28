@@ -25,7 +25,8 @@ export function CategoryGrid({ categories }: CategoryGridProps) {
                     className="oi-category-card"
                 >
                     <span className="oi-category-card__icon" aria-hidden="true">
-                        {category.glyph}
+                        {category.imageUrl && <img className="oi-category-card__image" src={category.imageUrl} alt="" loading="lazy" onError={(event) => { event.currentTarget.style.display = "none"; const fallback = event.currentTarget.nextElementSibling as HTMLElement | null; if (fallback) fallback.hidden = false; }} />}
+                        <span className="oi-category-card__glyph" hidden={Boolean(category.imageUrl)}>{category.glyph}</span>
                     </span>
                     <strong className="oi-category-card__name">{category.name}</strong>
                     <small className="oi-category-card__caption">

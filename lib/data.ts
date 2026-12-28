@@ -27,6 +27,7 @@ export interface Shop {
     published?: boolean;
     status?: ShopStatus;
     verificationRequestedAt?: string | null;
+    imageUrl?: string | null;
     categories: ProductCategory[];
     specialties: string[];
     accent: ProductArt;
@@ -64,6 +65,7 @@ export interface Category {
     name: string;
     caption: string;
     glyph: string;
+    imageUrl?: string | null;
 }
 
 export interface SellerNavItem { label: string; icon: IconName; }

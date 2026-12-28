@@ -12,12 +12,15 @@ import { useWishlist } from "@/lib/wishlist-context";
 
 export interface ProductCardProps {
     product: Product;
+    /** Set for seamless scroll clones so duplicate controls are not extra tab stops. */
+    duplicate?: boolean;
 }
 
-export function ProductCard({ product }: ProductCardProps) {
+export function ProductCard({ product, duplicate = false }: ProductCardProps) {
     const notify = useToast();
     const { addItem } = useCart();
     const { isInWishlist, toggleWishlist } = useWishlist();
+    const tabIndex = duplicate ? -1 : undefined;
 
     const wished = isInWishlist(product.slug);
     const inStock = Number(product.stock) > 0;
@@ -54,6 +57,7 @@ export function ProductCard({ product }: ProductCardProps) {
                 </span>
                 <button
                     type="button"
+                    tabIndex={tabIndex}
                     className={cn("oi-product-card__wish", wished && "is-active")}
                     aria-label={
                         wished
@@ -72,12 +76,13 @@ export function ProductCard({ product }: ProductCardProps) {
                 <Link
                     href={`/shops/${product.shopSlug}`}
                     className="oi-product-card__seller"
+                    tabIndex={tabIndex}
                 >
                     <Icon name={product.sellerVerified === false ? "store" : "check"} size={12} />
                     {product.seller}
                 </Link>
                 <h3 className="oi-product-card__name">
-                    <Link href={productHref}>{product.name}</Link>
+                    <Link href={productHref} tabIndex={tabIndex}>{product.name}</Link>
                 </h3>
                 <p className="oi-product-card__meta">{product.detail}</p>
                 <LiveRating
@@ -90,6 +95,7 @@ export function ProductCard({ product }: ProductCardProps) {
                     <strong className="oi-product-card__price">{product.price}</strong>
                     <button
                         type="button"
+                        tabIndex={tabIndex}
                         className="oi-add-btn"
                         onClick={() => void handleAddToCart()}
                         disabled={!inStock}

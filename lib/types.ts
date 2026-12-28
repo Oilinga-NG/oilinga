@@ -34,6 +34,11 @@ export interface WishlistItem {
 
 /** Payment method options available at checkout. */
 export type PaymentMethod = "card" | "bank-transfer" | "pay-on-delivery";
+export type PaymentGateway = "PAYSTACK" | "FLUTTERWAVE";
+export interface PaymentGatewaysInfo {
+    active: PaymentGateway;
+    available: { provider: PaymentGateway; label: string; configured: boolean }[];
+}
 
 /** Delivery address and contact for an order. */
 export interface DeliveryInfo {
@@ -76,7 +81,7 @@ export interface PaymentRecord {
     orderId: string;
     orderNumber?: string;
     customer?: string;
-    provider: "PAYSTACK" | "BANK_TRANSFER" | "CASH_ON_DELIVERY" | "OTHER";
+    provider: PaymentGateway | "BANK_TRANSFER" | "CASH_ON_DELIVERY" | "OTHER";
     status: PaymentRecordStatus;
     amount: number;
     currency: string;
@@ -91,7 +96,7 @@ export interface PaymentRecord {
     refunds: PaymentRefundRecord[];
 }
 
-/** Result of a Paystack initialization request. */
+/** Result of a gateway initialization request. */
 export interface PaymentInitialization {
     payment: PaymentRecord;
     authorizationUrl: string;

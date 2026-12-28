@@ -12,7 +12,7 @@ import {
 } from "react";
 import type { Product } from "./data";
 import { mapProduct } from "@/lib/backend-mappers";
-import { apiFetch } from "@/lib/api-client";
+import { apiFetch, reportReadError } from "@/lib/api-client";
 import { useAuth } from "@/components/auth/AuthProvider";
 
 /** A single line-item in the shopping cart. */
@@ -216,7 +216,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
                     }
                 }
             } catch (error) {
-                console.error("Cart data could not be loaded", error);
+                reportReadError("Cart data could not be loaded", error);
                 const guestItems = await rehydrateCartSnapshot("guest");
                 if (!cancelled) commit(guestItems, null);
             } finally {

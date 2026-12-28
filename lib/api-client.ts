@@ -26,6 +26,25 @@ export function isOfflineError(error: unknown): error is OfflineError {
     return error instanceof OfflineError;
 }
 
+/** Raised when the deployed frontend has no API URL configured (e.g. a mistyped env var). */
+export class ApiConfigurationError extends ApiError {
+    constructor(message = "Oilinga's API URL is not configured. Set NEXT_PUBLIC_API_BASE_URL and redeploy the frontend.") {
+        super(message, 0);
+        this.name = "ApiConfigurationError";
+    }
+}
+
+export function isApiConfigurationError(error: unknown): error is ApiConfigurationError {
+    return error instanceof ApiConfigurationError;
+}
+
+/** Background reads already surface connection/config errors through the global banner. */
+export function reportReadError(context: string, error: unknown) {
+    if (isOfflineError(error) || isApiConfigurationError(error) || isSessionExpired(error)) return;
+    if (error instanceof ApiError && error.status === 401) return;
+    console.error(context, error);
+}
+
 function browserOffline() {
     return typeof navigator !== "undefined" && navigator.onLine === false;
 }
@@ -35,7 +54,42 @@ function isNetworkFailure(error: unknown) {
     return error instanceof TypeError;
 }
 
-const apiBase = (process.env.NEXT_PUBLIC_API_BASE_URL || "http://localhost:4000/api/v1").replace(/\/$/, "");
+const configuredApiBase = (process.env.NEXT_PUBLIC_API_BASE_URL || "").trim().replace(/\/+$/, "");
+// Local development keeps a convenience default; production must be explicitly configured
+// so a missing or mistyped NEXT_PUBLIC_API_BASE_URL never silently targets localhost.
+const apiBase = configuredApiBase || (process.env.NODE_ENV === "production" ? "" : "http://localhost:4000/api/v1");
+
+export function getApiBaseUrl() {
+    return apiBase;
+}
+
+/** Resolves backend-served asset paths (e.g. /api/v1/uploads/object/...) to a full URL. */
+export function resolveApiAssetUrl(url: string | null | undefined): string | null {
+    if (url === null || url === undefined || url === "") return null;
+    if (/^(https?:)?\/\//i.test(url) || url.startsWith("data:") || url.startsWith("blob:")) return url;
+    if (url.startsWith("/api/v1/")) {
+        if (!apiBase) return url;
+        const origin = apiBase.replace(/\/api\/v1$/, "");
+        return `${origin}${url}`;
+    }
+    return url;
+}
+
+function isLocalApiBase() {
+    return /^https?:\/\/(localhost|127\.0\.0\.1|::1)(:|\/|$)/.test(apiBase);
+}
+
+function localhostApiMisconfigured() {
+    if (typeof window === "undefined" || !apiBase) return false;
+    const pageHost = window.location.hostname;
+    const pageIsLocal = pageHost === "localhost" || pageHost === "127.0.0.1" || pageHost === "::1";
+    return !pageIsLocal && isLocalApiBase();
+}
+
+function assertApiBase() {
+    if (!apiBase) throw new ApiConfigurationError();
+    return apiBase;
+}
 const TOKEN_KEY = "oilinga_access_token";
 const REFRESH_PATH = "auth/refresh";
 const REFRESH_SKIP_PATHS = new Set([
@@ -67,7 +121,21 @@ export function getApiState(): ApiState { return apiState; }
 export function getServerApiState(): ApiState { return serverApiState; }
 export function clearApiError() { apiState = { ...apiState, error: null, offline: false }; notify(); }
 
-function markOffline(message = browserOffline() ? OFFLINE_MESSAGE : UNREACHABLE_MESSAGE) {
+function unreachableMessage() {
+    if (browserOffline()) return OFFLINE_MESSAGE;
+    if (localhostApiMisconfigured()) {
+        return "This app is trying to reach a local API server. Set NEXT_PUBLIC_API_BASE_URL to your deployed API URL.";
+    }
+    if (apiBase && !isLocalApiBase()) {
+        try {
+            const host = new URL(apiBase).host;
+            return `Could not reach Oilinga at ${host}. Check the API URL and that FRONTEND_ORIGIN allows this site.`;
+        } catch { /* Fall through to the generic message for a malformed URL. */ }
+    }
+    return UNREACHABLE_MESSAGE;
+}
+
+function markOffline(message = unreachableMessage()) {
     apiState = { ...apiState, offline: true, error: message };
     notify();
 }
@@ -161,7 +229,7 @@ function refreshAccessToken(): Promise<boolean> {
     if (refreshInFlight) return refreshInFlight;
     refreshInFlight = (async () => {
         try {
-            const response = await fetch(`${apiBase}/${REFRESH_PATH}`, {
+            const response = await fetch(`${assertApiBase()}/${REFRESH_PATH}`, {
                 method: "POST",
                 credentials: "include",
                 headers: { Accept: "application/json" },
@@ -174,7 +242,7 @@ function refreshAccessToken(): Promise<boolean> {
             return true;
         } catch (error) {
             // Losing the network during refresh must not look like an expired session.
-            if (isNetworkFailure(error)) throw new OfflineError();
+            if (isNetworkFailure(error)) throw new OfflineError(unreachableMessage());
             return false;
         }
     })().finally(() => { refreshInFlight = null; });
@@ -189,18 +257,19 @@ async function readPayload(response: Response) {
 
 async function requestOnce<T>(path: string, init: RequestInit, token: string | null, replaceAuthorization: boolean): Promise<T> {
     const headers = new Headers(init.headers);
-    if (init.body && !headers.has("Content-Type")) headers.set("Content-Type", "application/json");
+    const isFormData = typeof FormData !== "undefined" && init.body instanceof FormData;
+    if (init.body && !isFormData && !headers.has("Content-Type")) headers.set("Content-Type", "application/json");
     if (token && (replaceAuthorization || !headers.has("Authorization"))) headers.set("Authorization", `Bearer ${token}`);
 
     let response: Response;
     try {
-        response = await fetch(`${apiBase}/${path.replace(/^\/+/, "")}`, {
+        response = await fetch(`${assertApiBase()}/${path.replace(/^\/+/, "")}`, {
             ...init,
             credentials: "include",
             headers,
         });
     } catch (error) {
-        if (isNetworkFailure(error)) throw new OfflineError();
+        if (isNetworkFailure(error)) throw new OfflineError(unreachableMessage());
         throw error;
     }
     const payload = await readPayload(response);

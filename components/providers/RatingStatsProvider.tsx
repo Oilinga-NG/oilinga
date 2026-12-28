@@ -1,7 +1,7 @@
 "use client";
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
-import { apiFetch } from "@/lib/api-client";
+import { apiFetch, reportReadError } from "@/lib/api-client";
 
 export type RatingStat = { rating: number; reviews: number };
 type RatingStats = { products: Record<string, RatingStat>; shops: Record<string, RatingStat> };
@@ -15,7 +15,14 @@ export function RatingStatsProvider({ children }: { children: ReactNode }) {
         const result = await apiFetch<RatingStats>("/reviews/stats", { cache: "no-store" });
         setStats(result);
     }, []);
-    useEffect(() => { void refresh().catch(error => console.error("Ratings could not be loaded", error)); }, [refresh]);
+    useEffect(() => {
+        void refresh().catch(error => reportReadError("Ratings could not be loaded", error));
+        const onOnline = () => {
+            void refresh().catch(error => reportReadError("Ratings could not be loaded", error));
+        };
+        window.addEventListener("online", onOnline);
+        return () => window.removeEventListener("online", onOnline);
+    }, [refresh]);
     const value = useMemo(() => ({ ...stats, refresh }), [stats, refresh]);
     return <RatingStatsContext.Provider value={value}>{children}</RatingStatsContext.Provider>;
 }

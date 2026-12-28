@@ -7,7 +7,7 @@ import { Badge, type BadgeTone } from "@/components/ui/Badge";
 import { useAuth } from "./AuthProvider";
 import { AccountSidebarNav } from "./AccountSidebarNav";
 import type { CustomerOrder } from "@/lib/types";
-import { readBackendData } from "@/lib/backend-client";
+import { readBackendData, reportReadError } from "@/lib/backend-client";
 import { LoadingState } from "@/components/ui/LoadingState";
 
 const statusTone: Record<string, BadgeTone> = {
@@ -42,7 +42,7 @@ export function AccountView() {
             if (cancelled) return;
             setOrdersCount(orderData.orders.length); setRecentOrders(orderData.orders.slice(-3).reverse());
             setWishlistCount(wishlistData.items.length); setReviewsCount(reviewData.reviews.length);
-        }).catch(error => console.error("Account data could not be loaded", error));
+        }).catch(error => reportReadError("Account data could not be loaded", error));
         return () => { cancelled = true; };
     }, [user]);
 

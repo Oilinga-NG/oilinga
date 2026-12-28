@@ -3,6 +3,7 @@ import { AuthProvider } from "@/components/auth/AuthProvider";
 import { CartProvider } from "@/lib/cart-context";
 import { WishlistProvider } from "@/lib/wishlist-context";
 import { ToastProvider } from "@/components/ui/Toast";
+import { DialogProvider } from "@/components/ui/DialogProvider";
 import { ApiProvider } from "@/components/providers/ApiProvider";
 import { RatingStatsProvider } from "@/components/providers/RatingStatsProvider";
 import { MarketplaceDataProvider } from "@/components/providers/MarketplaceDataProvider";
@@ -92,11 +93,13 @@ export default function RootLayout({ children }: Readonly<{ children: React.Reac
         <html lang="en">
             <body>
                 <ApiProvider><RatingStatsProvider><MarketplaceDataProvider><ToastProvider>
-                    <AuthProvider>
-                        <WishlistProvider>
-                            <CartProvider>{children}</CartProvider>
-                        </WishlistProvider>
-                    </AuthProvider>
+                    <DialogProvider>
+                        <AuthProvider>
+                            <WishlistProvider>
+                                <CartProvider>{children}</CartProvider>
+                            </WishlistProvider>
+                        </AuthProvider>
+                    </DialogProvider>
                 </ToastProvider></MarketplaceDataProvider></RatingStatsProvider></ApiProvider>
             </body>
         </html>

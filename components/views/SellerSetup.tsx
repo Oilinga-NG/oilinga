@@ -6,9 +6,9 @@ import { useRouter } from "next/navigation";
 import { Logo } from "@/components/brand/Logo";
 import { Icon } from "@/components/ui/Icon";
 import { Badge, type BadgeTone } from "@/components/ui/Badge";
-import { readBackendData, slugifyShopName, mutateBackendData } from "@/lib/backend-client";
+import { readBackendData, slugifyShopName, mutateBackendData, uploadImage } from "@/lib/backend-client";
 import { normalizePlanId, normalizeSubscriptionStatus } from "@/lib/backend-mappers";
-import { apiFetch } from "@/lib/api-client";
+import { apiFetch, reportReadError } from "@/lib/api-client";
 import type { Category, ProductCategory, ProductMedia } from "@/lib/data";
 import { useAuth } from "@/components/auth/AuthProvider";
 import { useMarketplaceData } from "@/components/providers/MarketplaceDataProvider";
@@ -16,6 +16,7 @@ import { LoadingState } from "@/components/ui/LoadingState";
 import { findPlan, formatCommissionRates, type BillingCycle } from "@/lib/subscription";
 import { useSubscriptionPlans } from "@/lib/subscription-client";
 import { PlanCard } from "@/components/ui/PlanCard";
+import { useDialog } from "@/components/ui/DialogProvider";
 
 type ListingStatus = "Active" | "Draft" | "Out of stock";
 type Listing = {
@@ -145,7 +146,7 @@ type NotificationsData = { items: NotificationItem[]; pagination: Pagination; un
 type ShopProfileData = {
     shop: {
         id: string; name: string; slug: string; ownerName: string; location: string | null;
-        tagline: string | null; description: string | null; verified: boolean; published: boolean;
+        tagline: string | null; description: string | null; imageUrl?: string | null; verified: boolean; published: boolean;
         status: string; verificationRequestedAt: string | null; productCount: number; createdAt: string;
     };
     verification: { verified: boolean; requestedAt: string | null; canRequest: boolean; canPublish: boolean };
@@ -280,8 +281,26 @@ function ProductImageFields({ value, onChange }: {
     value: ProductDraft;
     onChange: (patch: Partial<ProductDraft>) => void;
 }) {
+    const [uploading, setUploading] = useState(false);
+    const [error, setError] = useState("");
     return <>
-        <label className="oi-seller-setup__field">Primary image URL
+        <label className="oi-seller-setup__field">Product image
+            <input type="file" accept="image/*" disabled={uploading} onChange={async event => {
+                const file = event.target.files?.[0];
+                if (!file) return;
+                setError(""); setUploading(true);
+                try {
+                    const uploaded = await uploadImage(file, "products");
+                    onChange({ imageUrl: uploaded.url });
+                } catch (err) {
+                    setError(err instanceof Error ? err.message : "Could not upload image.");
+                } finally { setUploading(false); event.target.value = ""; }
+            }} />
+        </label>
+        {uploading && <p className="oi-admin__muted">Uploading image…</p>}
+        {error && <p className="oi-form-error" role="alert">{error}</p>}
+        {value.imageUrl && <img className="oi-seller-setup__upload-preview" src={value.imageUrl} alt="" />}
+        <label className="oi-seller-setup__field">Primary image URL (optional)
             <input value={value.imageUrl ?? ""} onChange={event => onChange({ imageUrl: event.target.value })} placeholder="https://… or /assets/…" />
         </label>
         <label className="oi-seller-setup__field">Gallery image URLs
@@ -297,6 +316,7 @@ function ProductEditor({ item, categories, onSave, onDelete, busy = false }: {
     onDelete: () => void;
     busy?: boolean;
 }) {
+    const dialog = useDialog();
     const [draft, setDraft] = useState<Listing>(item);
     const [mediaText, setMediaText] = useState(mediaToText(item.media));
     const [expanded, setExpanded] = useState(false);
@@ -334,7 +354,14 @@ function ProductEditor({ item, categories, onSave, onDelete, busy = false }: {
                 <label className="oi-seller-setup__field">Pack size<input value={draft.size} onChange={event => setDraft({ ...draft, size: event.target.value })} /></label>
                 <label className="oi-seller-setup__field">Stock<input type="number" min="0" value={draft.stock} onChange={event => setDraft({ ...draft, stock: event.target.value })} /></label>
                 <label className="oi-seller-setup__field">Listing status<select value={draft.status} onChange={event => setDraft({ ...draft, status: event.target.value as ListingStatus })}><option>Active</option><option>Draft</option><option>Out of stock</option></select></label>
-                <label className="oi-seller-setup__field">Primary image URL<input value={draft.imageUrl ?? ""} onChange={event => setDraft({ ...draft, imageUrl: event.target.value })} placeholder="https://… or /assets/…" /></label>
+                <label className="oi-seller-setup__field">Product image<input type="file" accept="image/*" onChange={async event => {
+                    const file = event.target.files?.[0]; if (!file) return;
+                    try { const uploaded = await uploadImage(file, "products"); setDraft({ ...draft, imageUrl: uploaded.url }); }
+                    catch (err) { await dialog.alert(err instanceof Error ? err.message : "Could not upload image.", { title: "Upload failed", tone: "error" }); }
+                    finally { event.target.value = ""; }
+                }} /></label>
+                {draft.imageUrl && <img className="oi-seller-setup__upload-preview" src={draft.imageUrl} alt="" />}
+                <label className="oi-seller-setup__field">Primary image URL (optional)<input value={draft.imageUrl ?? ""} onChange={event => setDraft({ ...draft, imageUrl: event.target.value })} placeholder="https://… or /assets/…" /></label>
                 <label className="oi-seller-setup__field">Gallery image URLs<textarea rows={3} value={mediaText} onChange={event => setMediaText(event.target.value)} placeholder="One URL per line" /></label>
                 <button className="oi-btn oi-btn--primary oi-btn--sm" type="button" disabled={busy} onClick={save}>{busy ? "Saving…" : "Save changes"}</button>
             </div>}
@@ -387,6 +414,7 @@ function Pager({ pagination, onPage }: { pagination: Pagination; onPage: (page: 
 export function SellerSetup() {
     const { user, ready: authReady, refreshUser } = useAuth();
     const router = useRouter();
+    const dialog = useDialog();
     const userId = user?.id;
     const userRole = user?.role;
     const { refresh: refreshMarketplace, categories } = useMarketplaceData();
@@ -408,7 +436,7 @@ export function SellerSetup() {
     const [deleting, setDeleting] = useState(false);
     const [saving, setSaving] = useState(false);
     const [orderBusy, setOrderBusy] = useState("");
-    const [settingsDraft, setSettingsDraft] = useState({ shop: "", owner: "", location: "", tagline: "", description: "" });
+    const [settingsDraft, setSettingsDraft] = useState({ shop: "", owner: "", location: "", tagline: "", description: "", imageUrl: "" });
     const [dashboard, setDashboard] = useState<DashboardData | null>(null);
     const [analytics, setAnalytics] = useState<AnalyticsData | null>(null);
     const [performance, setPerformance] = useState<PerformanceData | null>(null);
@@ -522,7 +550,8 @@ export function SellerSetup() {
                 const shop = profileResult.value.shop;
                 setSettingsDraft({
                     shop: shop.name, owner: shop.ownerName, location: shop.location ?? "",
-                    tagline: shop.tagline ?? "", description: shop.description ?? ""
+                    tagline: shop.tagline ?? "", description: shop.description ?? "",
+                    imageUrl: shop.imageUrl ?? ""
                 });
             }
         } finally { setWorkspaceLoading(false); }
@@ -617,7 +646,7 @@ export function SellerSetup() {
                 if (!cancelled && existing) setStage(existing.published ? "dashboard" : "products");
                 else if (!cancelled) setStage("landing");
             } catch (loadError) {
-                console.error("Seller data could not be loaded", loadError);
+                reportReadError("Seller data could not be loaded", loadError);
                 if (!cancelled) { setSetup(null); setStage("landing"); }
             } finally { if (!cancelled) setLoaded(true); }
         }
@@ -627,7 +656,7 @@ export function SellerSetup() {
 
     useEffect(() => {
         if (!setup) return;
-        setSettingsDraft({ shop: setup.shop, owner: setup.owner, location: setup.location, tagline: setup.tagline, description: setup.description ?? "" });
+        setSettingsDraft({ shop: setup.shop, owner: setup.owner, location: setup.location, tagline: setup.tagline, description: setup.description ?? "", imageUrl: (setup as any).imageUrl ?? "" });
     }, [setup?.id]);
 
     async function register(event: FormEvent<HTMLFormElement>) {
@@ -739,7 +768,13 @@ export function SellerSetup() {
     }
 
     async function deleteProduct(item: Listing) {
-        if (!window.confirm(`Delete ${item.name}? This cannot be undone.`)) return;
+        const confirmed = await dialog.confirm(`Delete ${item.name}? This cannot be undone.`, {
+            title: "Delete product",
+            confirmLabel: "Delete",
+            cancelLabel: "Keep product",
+            tone: "danger",
+        });
+        if (!confirmed) return;
         setSaving(true);
         try {
             await mutateBackendData("delete-product", { id: item.dbId ?? item.id });
@@ -761,7 +796,8 @@ export function SellerSetup() {
                     ownerName: settingsDraft.owner,
                     location: settingsDraft.location,
                     tagline: settingsDraft.tagline,
-                    description: settingsDraft.description
+                    description: settingsDraft.description,
+                    imageUrl: settingsDraft.imageUrl || null
                 }
             });
             await loadSellerData();
@@ -801,7 +837,13 @@ export function SellerSetup() {
 
     async function cancelSellerOrder(orderId: string) {
         if (!setup || orderBusy) return;
-        if (!window.confirm("Cancel this order? Reserved stock will be returned to your shop.")) return;
+        const confirmed = await dialog.confirm("Cancel this order? Reserved stock will be returned to your shop.", {
+            title: "Cancel order",
+            confirmLabel: "Cancel order",
+            cancelLabel: "Keep order",
+            tone: "danger",
+        });
+        if (!confirmed) return;
         setOrderBusy(orderId);
         try {
             await mutateBackendData("seller-update-order-status", { orderId, status: "CANCELLED", note: "Cancelled by seller" });
@@ -1401,6 +1443,13 @@ export function SellerSetup() {
                                     <label className="oi-seller-setup__field">Location<input value={settingsDraft.location} onChange={event => setSettingsDraft({ ...settingsDraft, location: event.target.value })} /></label>
                                     <label className="oi-seller-setup__field">Shop introduction<input value={settingsDraft.tagline} onChange={event => setSettingsDraft({ ...settingsDraft, tagline: event.target.value })} /></label>
                                     <label className="oi-seller-setup__field">Shop description<textarea rows={3} value={settingsDraft.description} onChange={event => setSettingsDraft({ ...settingsDraft, description: event.target.value })} /></label>
+                                    <label className="oi-seller-setup__field">Shop image<input type="file" accept="image/*" disabled={!canEditProfile} onChange={async event => {
+                                        const file = event.target.files?.[0]; if (!file) return;
+                                        try { const uploaded = await uploadImage(file, "shops"); setSettingsDraft({ ...settingsDraft, imageUrl: uploaded.url }); }
+                                        catch (err) { setError(err instanceof Error ? err.message : "Could not upload image."); }
+                                        finally { event.target.value = ""; }
+                                    }} /></label>
+                                    {settingsDraft.imageUrl && <img className="oi-seller-setup__upload-preview" src={settingsDraft.imageUrl} alt="" />}
                                     <button className="oi-btn oi-btn--primary oi-btn--sm" type="button" disabled={saving || !canEditProfile} onClick={() => void updateShop()}>{saving ? "Saving…" : "Save shop profile"}</button>
                                     {!canEditProfile && <p className="oi-seller-dashboard__hint">Profile editing is unavailable while your shop is restricted.</p>}
 

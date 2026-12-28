@@ -1,9 +1,9 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useCart } from "@/lib/cart-context";
-import type { DeliveryInfo, PaymentInitialization, PaymentMethod } from "@/lib/types";
+import type { DeliveryInfo, PaymentGatewaysInfo, PaymentInitialization, PaymentMethod } from "@/lib/types";
 import { cn } from "@/lib/cn";
 import { Icon } from "@/components/ui/Icon";
 import { Breadcrumbs } from "@/components/ui/Breadcrumbs";
@@ -63,11 +63,13 @@ function newIdempotencyKey(): string {
     return `checkout-${Date.now()}-${Math.random().toString(36).slice(2)}`;
 }
 
-const PAYMENT_OPTIONS: { value: PaymentMethod; label: string; description: string; icon: Parameters<typeof Icon>[0]["name"] }[] = [
-    { value: "card", label: "Pay by Card", description: "Secure checkout powered by Paystack", icon: "lock" },
-    { value: "bank-transfer", label: "Bank Transfer", description: "Pay directly from your bank account", icon: "wallet" },
-    { value: "pay-on-delivery", label: "Pay on Delivery", description: "Settle the balance when your order arrives", icon: "package" },
-];
+function paymentOptions(onlineLabel?: string) {
+    return [
+        { value: "card" as PaymentMethod, label: "Pay by Card", description: `Secure checkout powered by ${onlineLabel ?? "our payment gateway"}`, icon: "lock" as Parameters<typeof Icon>[0]["name"] },
+        { value: "bank-transfer" as PaymentMethod, label: "Bank Transfer", description: "Pay directly from your bank account", icon: "wallet" as Parameters<typeof Icon>[0]["name"] },
+        { value: "pay-on-delivery" as PaymentMethod, label: "Pay on Delivery", description: "Settle the balance when your order arrives", icon: "package" as Parameters<typeof Icon>[0]["name"] },
+    ];
+}
 
 export function CheckoutView() {
     const router = useRouter();
@@ -83,6 +85,27 @@ export function CheckoutView() {
         notes: "",
     });
     const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>("card");
+    const [gateways, setGateways] = useState<PaymentGatewaysInfo | null>(null);
+
+    useEffect(() => {
+        let cancelled = false;
+        void apiFetch<PaymentGatewaysInfo>("/payments/gateways")
+            .then(info => {
+                if (cancelled) return;
+                setGateways(info);
+                if (!info.available.some(item => item.provider === info.active && item.configured)) {
+                    setPaymentMethod("pay-on-delivery");
+                }
+            })
+            .catch(() => { /* Checkout still allows manual payment methods. */ });
+        return () => { cancelled = true; };
+    }, []);
+
+    const activeGateway = gateways?.available.find(item => item.provider === gateways.active);
+    const onlineConfigured = Boolean(activeGateway?.configured);
+    const options = paymentOptions(onlineConfigured ? activeGateway?.label : undefined).filter(
+        option => option.value !== "card" || onlineConfigured
+    );
     const [errors, setErrors] = useState<Partial<Record<keyof DeliveryInfo, string>>>({});
     const [orderError, setOrderError] = useState("");
     const [submitting, setSubmitting] = useState(false);
@@ -121,7 +144,8 @@ export function CheckoutView() {
         setSubmitting(true);
         setOrderError("");
         try {
-            const payment = paymentMethod === "pay-on-delivery" ? "cash-on-delivery" : paymentMethod === "card" ? "paystack" : "bank-transfer";
+            const onlineProvider = (gateways?.active ?? "PAYSTACK").toLowerCase();
+            const payment = paymentMethod === "pay-on-delivery" ? "cash-on-delivery" : paymentMethod === "card" ? onlineProvider : "bank-transfer";
             const result = await apiFetch<{ id: string; orderNumber: string }>("/orders", {
                 method: "POST",
                 headers: { "idempotency-key": idempotencyKey },
@@ -129,9 +153,9 @@ export function CheckoutView() {
             });
             const id = result.orderNumber || result.id;
 
-            // For card payments the order starts as PENDING. Start the gateway
-            // transaction here and hand the browser to Paystack's hosted checkout.
-            if (payment === "paystack") {
+            // For online payments the order starts as PENDING. Start the active
+            // gateway's transaction here and redirect to its hosted checkout.
+            if (paymentMethod === "card") {
                 try {
                     const initialized = await mutateBackendData<PaymentInitialization>("initialize-payment", {
                         orderId: result.id,
@@ -149,7 +173,7 @@ export function CheckoutView() {
             }
 
             await clearCart();
-            router.push(`/orders/${id}${payment === "paystack" ? "?payment=retry" : ""}`);
+            router.push(`/orders/${id}${paymentMethod === "card" ? "?payment=retry" : ""}`);
         } catch (error) {
             setOrderError(error instanceof Error ? error.message : "We could not save your order. Please try again.");
             setSubmitting(false);
@@ -315,7 +339,7 @@ export function CheckoutView() {
                     <section aria-label="Payment method">
                         <h2 className="oi-section-title">Choose payment method</h2>
                         <div className="oi-checkout-review">
-                            {PAYMENT_OPTIONS.map(({ value, label, description, icon }) => (
+                            {options.map(({ value, label, description, icon }) => (
                                 <button
                                     key={value}
                                     type="button"
@@ -337,7 +361,7 @@ export function CheckoutView() {
                                 </button>
                             ))}
                         </div>
-                        <p className="oi-payment-secure-note"><Icon name="shield" size={15} /> Card details are handled by Paystack. Oilinga never stores your card information.</p>
+                        <p className="oi-payment-secure-note"><Icon name="shield" size={15} /> Card details are handled by {activeGateway?.label ?? "our payment gateway"}. Oilinga never stores your card information.</p>
                         <div style={{ display: "flex", gap: "var(--space-3)", marginTop: "var(--space-6)" }}>
                             {orderError && <p className="oi-form-error" role="alert">{orderError}</p>}
                             <button
@@ -389,7 +413,7 @@ export function CheckoutView() {
                         <div className="oi-checkout-review oi-form-section">
                             <h3 className="oi-form-label">Payment method</h3>
                             <p style={{ fontSize: "var(--text-sm)", textTransform: "capitalize" }}>
-                                {PAYMENT_OPTIONS.find((o) => o.value === paymentMethod)?.label}
+                                {options.find((o) => o.value === paymentMethod)?.label}
                             </p>
                         </div>
 

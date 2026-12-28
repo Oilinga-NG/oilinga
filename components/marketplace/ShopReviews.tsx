@@ -8,6 +8,7 @@ import { StarRating } from "@/components/ui/StarRating";
 import { useAuth } from "@/components/auth/AuthProvider";
 import { LoadingState } from "@/components/ui/LoadingState";
 import { reviewsForShop } from "@/lib/reviews";
+import { reportReadError } from "@/lib/backend-client";
 import type { Review } from "@/lib/types";
 import { useRatingStats } from "@/components/providers/RatingStatsProvider";
 
@@ -42,6 +43,6 @@ export function ShopReviews({ shopSlug, shopName }: { shopSlug: string; shopName
             </article>)}
         </div>}
         {!showForm && (user ? <Button variant="outline" size="sm" onClick={() => setShowForm(true)}>Rate this shop</Button> : <p className="oi-muted"><Link href={`/auth/login?next=${encodeURIComponent(`/shops/${shopSlug}`)}`} className="oi-link">Sign in</Link> to rate this shop.</p>)}
-        {showForm && user && <div><ReviewForm targetType="shop" targetId={shopSlug} productSlug="" productName={shopName} authorName={user.name} onSubmit={async () => { await loadReviews(); void refreshRatingStats().catch(error => console.error("Rating totals could not be refreshed", error)); setShowForm(false); }} /><Button variant="ghost" size="sm" onClick={() => setShowForm(false)} style={{ marginTop: "var(--space-2)" }}>Cancel</Button></div>}
+        {showForm && user && <div><ReviewForm targetType="shop" targetId={shopSlug} productSlug="" productName={shopName} authorName={user.name} onSubmit={async () => { await loadReviews(); void refreshRatingStats().catch(error => reportReadError("Rating totals could not be refreshed", error)); setShowForm(false); }} /><Button variant="ghost" size="sm" onClick={() => setShowForm(false)} style={{ marginTop: "var(--space-2)" }}>Cancel</Button></div>}
     </section>;
 }

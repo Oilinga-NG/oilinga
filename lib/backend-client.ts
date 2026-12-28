@@ -1,4 +1,5 @@
-import { apiFetch } from "@/lib/api-client";
+import { apiFetch, reportReadError, resolveApiAssetUrl } from "@/lib/api-client";
+export { reportReadError, resolveApiAssetUrl } from "@/lib/api-client";
 import { mapCategory, mapOrder, mapPaymentRecord, mapProduct, mapRefundRecord, mapReview, mapShop } from "@/lib/backend-mappers";
 
 /** Compatibility adapter for the views' established data shapes; all persistence is served by oilinga_BE. */
@@ -42,6 +43,7 @@ function toBackendShopPayload(shop: Record<string, any>) {
         ...(shop.name ? { name: String(shop.name) } : {}),
         ...(shop.owner || shop.ownerName ? { owner: String(shop.owner ?? shop.ownerName) } : {}),
         ...(shop.location ? { location: String(shop.location) } : {}),
+        ...(shop.imageUrl !== undefined ? { imageUrl: shop.imageUrl || null } : {}),
         tagline: shop.tagline ?? null,
         description: shop.description ?? null
     };
@@ -186,6 +188,14 @@ export async function readBackendData<T>(view: string, params: Record<string, st
         throw new Error(`Unsupported backend data view: ${view}`);
     }
     return result as T;
+}
+
+export async function uploadImage(file: File, folder = "uploads"): Promise<{ url: string; key: string }> {
+  const body = new FormData();
+  body.append("file", file);
+  body.append("folder", folder);
+  const result = await apiFetch<{ url: string; key: string }>("uploads/image", { method: "POST", body });
+  return { ...result, url: resolveApiAssetUrl(result.url) ?? result.url };
 }
 
 export async function mutateBackendData<T = { ok: boolean }>(action: string, payload: Record<string, unknown>): Promise<T> {
@@ -386,19 +396,36 @@ export async function mutateBackendData<T = { ok: boolean }>(action: string, pay
         return await apiFetch<T>(`/admin/subscriptions/${encodeURIComponent(String(payload.shopId))}`, { method: "DELETE" });
     }
     if (action === "upsert-category") {
-        return await apiFetch<T>("/admin/categories", { method: "POST", body: JSON.stringify(payload.category) });
+        const category = await apiFetch<Record<string, unknown>>("/admin/categories", { method: "POST", body: JSON.stringify(payload.category) });
+        return mapCategory(category) as T;
     }
     if (action === "update-category") {
         const category = payload.category as Record<string, any>;
-        return await apiFetch<T>(`/admin/categories/${encodeURIComponent(String(category.id))}`, {
+        const updated = await apiFetch<Record<string, unknown>>(`/admin/categories/${encodeURIComponent(String(category.id))}`, {
             method: "PATCH",
-            body: JSON.stringify({ name: category.name, caption: category.caption, glyph: category.glyph })
+            body: JSON.stringify({
+                name: category.name,
+                caption: category.caption,
+                glyph: category.glyph,
+                ...(category.imageUrl !== undefined ? { imageUrl: category.imageUrl || null } : {})
+            })
         });
+        return mapCategory(updated) as T;
     }
     if (action === "delete-category") return await apiFetch<T>(`/admin/categories/${encodeURIComponent(String(payload.id))}`, { method: "DELETE" });
+    if (action === "get-payment-gateways") {
+        return await apiFetch<T>("/payments/gateways");
+    }
+
+    if (action === "set-payment-gateway") {
+        return await apiFetch<T>("/admin/settings/payment-gateway", {
+            method: "PUT",
+            body: JSON.stringify({ provider: payload.provider })
+        });
+    }
     if (action === "initialize-payment") {
         const { orderId, callbackUrl, idempotencyKey } = payload as { orderId: string; callbackUrl?: string; idempotencyKey?: string };
-        return await apiFetch<T>("/payments/paystack/initialize", {
+        return await apiFetch<T>("/payments/initialize", {
             method: "POST",
             headers: idempotencyKey ? { "idempotency-key": idempotencyKey } : {},
             body: JSON.stringify({
@@ -410,7 +437,7 @@ export async function mutateBackendData<T = { ok: boolean }>(action: string, pay
     }
     if (action === "verify-payment") {
         const { reference } = payload as { reference: string };
-        return await apiFetch<T>("/payments/paystack/verify", {
+        return await apiFetch<T>("/payments/verify", {
             method: "POST",
             body: JSON.stringify({ reference })
         });

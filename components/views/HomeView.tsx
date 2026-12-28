@@ -6,7 +6,7 @@ import { ButtonLink } from "@/components/ui/ButtonLink";
 import { Icon } from "@/components/ui/Icon";
 import { Section } from "@/components/ui/Section";
 import { CategoryGrid } from "@/components/marketplace/CategoryGrid";
-import { ProductGrid } from "@/components/marketplace/ProductCard";
+import { FeaturedProductsCarousel } from "@/components/marketplace/FeaturedProductsCarousel";
 import { SellerBanner } from "@/components/marketplace/SellerBanner";
 import { ShopGrid } from "@/components/marketplace/ShopCard";
 import { RouteSearch } from "@/components/marketplace/RouteSearch";
@@ -19,7 +19,7 @@ export function HomeView() {
     const { products, shops, categories, loading, error } = useMarketplaceData();
     const { stats } = usePlatformStats();
     const popularSearches = categories.map(category => category.name);
-    const featuredProducts = products.slice(0, 4);
+    const featuredProducts = products.slice(0, 12);
     const featuredShops = shops.slice(0, 4);
     return (
         <div className="oi-view oi-container">
@@ -116,7 +116,7 @@ export function HomeView() {
                     </Link>
                 }
             >
-                {loading ? <LoadingState label="Loading products" variant="inline" /> : error ? <p className="oi-muted" role="alert">Product data could not be loaded.</p> : featuredProducts.length ? <ProductGrid products={featuredProducts} /> : <div className="oi-empty oi-empty--card"><h3>No products yet</h3><p>Products will appear here when sellers publish their shops.</p></div>}
+                {loading ? <LoadingState label="Loading products" variant="inline" /> : error ? <p className="oi-muted" role="alert">Product data could not be loaded.</p> : featuredProducts.length ? <FeaturedProductsCarousel products={featuredProducts} /> : <div className="oi-empty oi-empty--card"><h3>No products yet</h3><p>Products will appear here when sellers publish their shops.</p></div>}
             </Section>
 
             <SellerBanner />

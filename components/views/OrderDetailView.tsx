@@ -9,7 +9,7 @@ import { ButtonLink } from "@/components/ui/ButtonLink";
 import { Breadcrumbs } from "@/components/ui/Breadcrumbs";
 import { Icon } from "@/components/ui/Icon";
 import { mapOrder } from "@/lib/backend-mappers";
-import { mutateBackendData, readBackendData } from "@/lib/backend-client";
+import { mutateBackendData, readBackendData, reportReadError } from "@/lib/backend-client";
 import { useAuth } from "@/components/auth/AuthProvider";
 import { LoadingState } from "@/components/ui/LoadingState";
 
@@ -115,7 +115,7 @@ export function OrderDetailView({ orderId }: Props) {
         let cancelled = false;
         void readBackendData<{ order: CustomerOrder | null }>("order", { id: orderId })
             .then(data => { if (!cancelled) setOrder(data.order); })
-            .catch(error => { console.error("Order could not be loaded", error); if (!cancelled) setOrder(null); });
+            .catch(error => { reportReadError("Order could not be loaded", error); if (!cancelled) setOrder(null); });
         return () => { cancelled = true; };
     }, [orderId, ready, user?.email]);
 
@@ -128,12 +128,12 @@ export function OrderDetailView({ orderId }: Props) {
         return () => { cancelled = true; };
     }, [order?.dbId, ready, user?.email]);
 
-    // Paystack's callback returns the browser here. Settlement is always decided
+    // The gateway's callback returns the browser here. Settlement is always decided
     // by a server-side verification call, never by the query string itself.
     useEffect(() => {
         if (!ready || !user || !callbackReference) return;
         let cancelled = false;
-        setPaymentCheck({ state: "verifying", message: "Confirming your payment with Paystack…" });
+        setPaymentCheck({ state: "verifying", message: "Confirming your payment with the gateway…" });
         void mutateBackendData<PaymentRecord>("verify-payment", { reference: callbackReference })
             .then(async () => {
                 await reloadOrderAndPayments();
@@ -153,7 +153,7 @@ export function OrderDetailView({ orderId }: Props) {
 
     async function handleStartPayment() {
         if (paymentBusy) return;
-        const pending = payments.find(payment => payment.provider === "PAYSTACK" && payment.status === "PENDING");
+        const pending = payments.find(payment => (payment.provider === "PAYSTACK" || payment.provider === "FLUTTERWAVE") && payment.status === "PENDING");
         if (pending?.authorizationUrl) {
             window.location.assign(pending.authorizationUrl);
             return;
@@ -176,7 +176,7 @@ export function OrderDetailView({ orderId }: Props) {
     }
 
     async function handleCheckStatus() {
-        const reference = payments.find(payment => payment.provider === "PAYSTACK")?.reference;
+        const reference = payments.find(payment => payment.provider === "PAYSTACK" || payment.provider === "FLUTTERWAVE")?.reference;
         if (!reference || paymentBusy) return;
         setPaymentBusy(true);
         setPaymentCheck({ state: "verifying", message: "Checking the latest payment status…" });
