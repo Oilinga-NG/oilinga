@@ -66,6 +66,12 @@ export function getApiBaseUrl() {
 /** Resolves backend-served asset paths (e.g. /api/v1/uploads/object/...) to a full URL. */
 export function resolveApiAssetUrl(url: string | null | undefined): string | null {
     if (url === null || url === undefined || url === "") return null;
+    // Upgrade legacy asset URLs saved as http:// on the same API host to https://.
+    if (/^http:\/\//i.test(url) && /^https:\/\//i.test(apiBase)) {
+        try {
+            if (new URL(url).host === new URL(apiBase).host) return `https:${url.slice(5)}`;
+        } catch { /* fall through */ }
+    }
     if (/^(https?:)?\/\//i.test(url) || url.startsWith("data:") || url.startsWith("blob:")) return url;
     if (url.startsWith("/api/v1/")) {
         if (!apiBase) return url;
